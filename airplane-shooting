@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>비행기 슈팅 게임</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0b1020; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #e6e8ef; }
+    #wrap { position: relative; width: 100%; height: 100%; overflow: hidden; }
+    canvas { display: block; width: 100%; height: 100%; background: radial-gradient(1200px 800px at 50% 30%, #0f1b3d 0%, #0b1020 60%); }
+
+    /* HUD */
+    .hud { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none; }
+    .pill { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); padding: 8px 12px; border-radius: 999px; font-weight: 600; letter-spacing: .3px; backdrop-filter: blur(4px); }
+    .right { display: flex; gap: 8px; }
+    .btn { pointer-events: auto; cursor: pointer; }
+
+    /* Overlays */
+    .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(3,8,25,0.55); backdrop-filter: blur(3px); }
+    .card { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 16px; padding: 24px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.35); }
+    .title { font-size: 28px; font-weight: 800; margin: 0 0 10px; }
+    .muted { opacity: .85; margin: 8px 0 16px; }
+    .primary { display:inline-block; background: #6ee7ff; color: #06202d; font-weight: 800; padding: 10px 16px; border-radius: 12px; cursor: pointer; box-shadow: 0 6px 16px rgba(110,231,255,.25); }
+    .secondary { display:inline-block; background: transparent; color: #e6e8ef; border: 1px solid rgba(255,255,255,0.22); font-weight: 700; padding: 8px 12px; border-radius: 10px; cursor: pointer; }
+
+    /* Mobile controls */
+    .controls { position: absolute; bottom: 14px; left: 14px; right: 14px; display: flex; justify-content: space-between; gap: 14px; pointer-events: none; }
+    .cluster { display: flex; gap: 10px; }
+    .control-btn { width: 64px; height: 64px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.06); pointer-events: auto; touch-action: none; user-select: none; font-weight: 900; display: grid; place-items: center; }
+    .control-btn:active { transform: translateY(1px); }
+    .hidden { display: none !important; }
+
+    @media (min-width: 900px) {
+      .controls { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game"></canvas>
+
+    <div class="hud">
+      <div class="pill" id="score">점수 0</div>
+      <div class="right">
+        <div class="pill" id="lives">목숨 3</div>
+        <div class="pill btn" id="pauseBtn">⏸︎ 일시정지</div>
+        <div class="pill btn" id="soundBtn">🔊 사운드</div>
+      </div>
+    </div>
+
+    <div class="overlay" id="menu">
+      <div class="card">
+        <h1 class="title">✈️ 비행기 슈팅</h1>
+        <p class="muted">←→ 또는 A/D 로 이동 • 스페이스바 발사 • P 일시정지</p>
+        <div class="primary" id="startBtn">게임 시작</div>
+      </div>
+    </div>
+
+    <div class="overlay hidden" id="gameover">
+      <div class="card">
+        <h1 class="title">게임 오버</h1>
+        <p class="muted" id="finalScore">점수 0</p>
+        <div class="primary" id="restartBtn">다시 시작</div>
+      </div>
+    </div>
+
+    <div class="controls" id="mobileControls">
+      <div class="cluster">
+        <div class="control-btn" id="leftBtn">◀</div>
+        <div class="control-btn" id="rightBtn">▶</div>
+      </div>
+      <div class="cluster">
+        <div class="control-btn" id="fireBtn">●</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  // ====== Utilities ======
+  const rnd = (min, max) => Math.random() * (max - min) + min;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const now = () => performance.now();
+
+  // ====== Canvas Setup (HiDPI) ======
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  function resize() {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    canvas.width = w * DPR;
+    canvas.height = h * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0); // draw in CSS pixels
+  }
+  new ResizeObserver(resize).observe(canvas);
+
+  // ====== Game State ======
+  const STATE = { MENU: 0, PLAY: 1, PAUSE: 2, OVER: 3 };
+  let state = STATE.MENU;
+
+  const hudScore = document.getElementById('score');
+  const hudLives = document.getElementById('lives');
+  const menu = document.getElementById('menu');
+  const gameover = document.getElementById('gameover');
+  const finalScore = document.getElementById('finalScore');
+
+  const pauseBtn = document.getElementById('pauseBtn');
+  const soundBtn = document.getElementById('soundBtn');
+  const startBtn = document.getElementById('startBtn');
+  const restartBtn = document.getElementById('restartBtn');
+
+  const mobileControls = document.getElementById('mobileControls');
+  const leftBtn = document.getElementById('leftBtn');
+  const rightBtn = document.getElementById('rightBtn');
+  const fireBtn = document.getElementById('fireBtn');
+
+  let width = 0, height = 0;
+  function updateViewport() { width = canvas.clientWidth; height = canvas.clientHeight; }
+  window.addEventListener('resize', updateViewport);
+  updateViewport();
+
+  // ====== Audio (minimal, toggleable) ======
+  let audioCtx = null, soundOn = true;
+  function beep(freq = 440, time = 0.06) {
+    if (!soundOn) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'square';
+      o.frequency.value = freq;
+      g.gain.value = 0.06;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start();
+      o.stop(audioCtx.currentTime + time);
+    } catch (e) {}
+  }
+
+  soundBtn.addEventListener('click', () => { soundOn = !soundOn; soundBtn.textContent = soundOn ? '🔊 사운드' : '🔇 무음'; });
+
+  // ====== Entities ======
+  const player = { x: 0, y: 0, w: 36, h: 36, speed: 320, lives: 3, inv: 0 };
+  let bullets = [];
+  let enemies = [];
+  let particles = [];
+  let score = 0;
+  let lastShot = 0;
+
+  function resetGame() {
+    score = 0;
+    player.lives = 3;
+    player.inv = 0;
+    bullets = [];
+    enemies = [];
+    particles = [];
+    // center player
+    player.x = width / 2 - player.w / 2;
+    player.y = height - player.h - 24;
+    hudScore.textContent = `점수 ${score}`;
+    hudLives.textContent = `목숨 ${player.lives}`;
+  }
+
+  // ====== Input ======
+  const keys = new Set();
+  const pressed = (k) => keys.has(k);
+  window.addEventListener('keydown', (e) => {
+    if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+    keys.add(e.key.toLowerCase());
+    if (e.key.toLowerCase() === 'p') togglePause();
+    if (state === STATE.MENU && e.key === ' ') startGame();
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+
+  // Mobile touch controls
+  function bindHold(btn, key) {
+    let id = null;
+    const on = (ev) => { ev.preventDefault(); keys.add(key); id = ev.pointerId; btn.setPointerCapture?.(id); };
+    const off = (ev) => { if (ev.pointerId === id) { keys.delete(key); id = null; } };
+    btn.addEventListener('pointerdown', on);
+    btn.addEventListener('pointerup', off);
+    btn.addEventListener('pointercancel', off);
+    btn.addEventListener('pointerleave', off);
+  }
+  bindHold(leftBtn, 'arrowleft');
+  bindHold(rightBtn, 'arrowright');
+  bindHold(fireBtn, ' ');
+
+  // ====== Game Flow ======
+  function startGame() {
+    resetGame();
+    state = STATE.PLAY;
+    menu.classList.add('hidden');
+    gameover.classList.add('hidden');
+    mobileControls.classList.toggle('hidden', matchMedia('(min-width: 900px)').matches);
+  }
+  function endGame() {
+    state = STATE.OVER;
+    finalScore.textContent = `최종 점수 ${score}`;
+    gameover.classList.remove('hidden');
+  }
+  function togglePause() {
+    if (state === STATE.PLAY) state = STATE.PAUSE; else if (state === STATE.PAUSE) state = STATE.PLAY;
+    pauseBtn.textContent = state === STATE.PLAY ? '⏸︎ 일시정지' : '▶ 계속';
+  }
+
+  startBtn.addEventListener('click', startGame);
+  restartBtn.addEventListener('click', startGame);
+  pauseBtn.addEventListener('click', togglePause);
+
+  // ====== Spawning ======
+  let enemyTimer = 0;
+  function spawnEnemy() {
+    const w = rnd(22, 46), h = w;
+    const x = rnd(0, Math.max(0, width - w));
+    const y = -h - 10;
+    const speed = rnd(80, 160) + score * 0.02; // slight scaling
+    const waveAmp = rnd(0, 40);
+    const waveFreq = rnd(0.6, 1.4);
+    enemies.push({ x, y, w, h, speed, t: 0, waveAmp, waveFreq, hp: Math.random() < 0.15 ? 3 : 1 });
+  }
+
+  function shoot() {
+    const t = now();
+    if (t - lastShot < 170) return; // fire rate
+    lastShot = t;
+    const bx = player.x + player.w/2 - 2;
+    const by = player.y - 8;
+    bullets.push({ x: bx, y: by, w: 4, h: 10, vy: -520 });
+    beep(720, 0.05);
+  }
+
+  // ====== Collisions ======
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // ====== Particles ======
+  function explode(x, y, color = '#9be7ff', count = 14) {
+    for (let i=0;i<count;i++) {
+      const ang = Math.random()*Math.PI*2;
+      const sp = rnd(60, 220);
+      particles.push({ x, y, vx: Math.cos(ang)*sp, vy: Math.sin(ang)*sp, life: rnd(0.3, 0.8), age: 0, color });
+    }
+  }
+
+  // ====== Update & Draw ======
+  let last = now();
+  function loop() {
+    requestAnimationFrame(loop);
+    resize(); // keep DPR correct
+    updateViewport();
+
+    const t = now();
+    let dt = (t - last) / 1000; if (dt > 0.033) dt = 0.033; // clamp delta
+    last = t;
+
+    // Clear
+    ctx.clearRect(0, 0, width, height);
+
+    // Background stars parallax
+    drawStars(t);
+
+    if (state === STATE.PLAY) {
+      // Input -> movement
+      let vx = 0, vy = 0;
+      if (pressed('arrowleft') || pressed('a')) vx -= 1;
+      if (pressed('arrowright') || pressed('d')) vx += 1;
+      if (pressed('arrowup') || pressed('w')) vy -= 1;
+      if (pressed('arrowdown') || pressed('s')) vy += 1;
+      const len = Math.hypot(vx, vy) || 1;
+      player.x += (vx/len) * player.speed * dt;
+      player.y += (vy/len) * (player.speed*0.85) * dt;
+      player.x = clamp(player.x, 0, width - player.w);
+      player.y = clamp(player.y, 0, height - player.h);
+
+      if (pressed(' ')) shoot();
+
+      // Spawn enemies
+      enemyTimer -= dt;
+      const interval = Math.max(0.22, 0.9 - score * 0.002);
+      if (enemyTimer <= 0) { spawnEnemy(); enemyTimer = interval; }
+
+      // Update bullets
+      bullets.forEach(b => b.y += b.vy * dt);
+      bullets = bullets.filter(b => b.y + b.h > -20);
+
+      // Update enemies
+      for (const e of enemies) {
+        e.t += dt;
+        e.y += e.speed * dt;
+        e.x += Math.sin(e.t * e.waveFreq) * e.waveAmp * dt;
+      }
+
+      // Bullet -> Enemy collisions
+      for (const b of bullets) {
+        for (const e of enemies) {
+          if (rectsOverlap(b, e)) {
+            e.hp -= 1; b.dead = true;
+            explode(b.x, b.y, '#aaf');
+            beep(540, 0.04);
+            if (e.hp <= 0) { e.dead = true; score += 10; hudScore.textContent = `점수 ${score}`; explode(e.x+e.w/2, e.y+e.h/2, '#ffec8b', 28); beep(220, 0.06); }
+          }
+        }
+      }
+      bullets = bullets.filter(b => !b.dead);
+
+      // Enemy -> Player collisions & out of bounds
+      for (const e of enemies) {
+        if (rectsOverlap(e, player) && player.inv <= 0) {
+          e.dead = true; damagePlayer(); explode(player.x+player.w/2, player.y+player.h/2, '#ff9090', 45); beep(160, 0.08);
+        }
+      }
+      enemies = enemies.filter(e => !e.dead && e.y < height + 60);
+
+      // Update particles
+      for (const p of particles) { p.age += dt; p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 140*dt; }
+      particles = particles.filter(p => p.age < p.life);
+
+      // Draw
+      drawPlayer();
+      drawBullets();
+      drawEnemies();
+      drawParticles();
+
+      // HUD flashing for invincibility
+      if (player.inv > 0) player.inv -= dt;
+    }
+
+    if (state === STATE.PAUSE) {
+      drawPlayer(); drawBullets(); drawEnemies(); drawParticles();
+      drawPaused();
+    }
+  }
+
+  function damagePlayer() {
+    player.lives -= 1; player.inv = 1.5; hudLives.textContent = `목숨 ${player.lives}`;
+    if (player.lives <= 0) endGame();
+  }
+
+  // ====== Rendering helpers ======
+  function drawPlayer() {
+    const {x,y,w,h} = player;
+    ctx.save();
+    // Ship body
+    ctx.translate(x + w/2, y + h/2);
+    const flicker = player.inv > 0 && Math.floor(now()/80)%2===0;
+    ctx.globalAlpha = flicker ? 0.5 : 1;
+
+    // Flame
+    ctx.beginPath();
+    ctx.moveTo(-6, h/2);
+    ctx.lineTo(0, h/2 + 12 + Math.sin(now()/40)*2);
+    ctx.lineTo(6, h/2);
+    ctx.fillStyle = '#ffa94d';
+    ctx.fill();
+
+    // Wings & body
+    roundedRect(-w/2, -h/2, w, h, 8, '#9be7ff', '#2dd4ff');
+    // Cockpit
+    roundedRect(-10, -14, 20, 12, 6, '#c6f6ff', '#94dfff');
+
+    ctx.restore();
+  }
+
+  function roundedRect(x,y,w,h,r, fill='#fff', stroke='#fff') {
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = stroke; ctx.stroke();
+  }
+
+  function drawBullets() {
+    ctx.save();
+    for (const b of bullets) {
+      ctx.beginPath();
+      ctx.rect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = '#a7f3d0';
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawEnemies() {
+    ctx.save();
+    for (const e of enemies) {
+      ctx.save();
+      ctx.translate(e.x + e.w/2, e.y + e.h/2);
+      const body = e.hp > 1 ? '#ffd166' : '#fca5a5';
+      roundedRect(-e.w/2, -e.h/2, e.w, e.h, 8, body, '#ffffff55');
+      // eye
+      ctx.beginPath();
+      ctx.arc(0, -6, 3, 0, Math.PI*2);
+      ctx.fillStyle = '#1f2937';
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    ctx.save();
+    for (const p of particles) {
+      ctx.globalAlpha = 1 - (p.age/p.life);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2, 0, Math.PI*2);
+      ctx.fillStyle = p.color; ctx.fill();
+    }
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+
+  function drawPaused() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(0,0,width,height);
+    ctx.fillStyle = '#e6e8ef';
+    ctx.font = 'bold 28px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('일시정지 - P키로 계속', width/2, height/2);
+    ctx.restore();
+  }
+
+  function drawStars(t) {
+    ctx.save();
+    const layers = 3;
+    for (let i=0;i<layers;i++) {
+      const count = 60 + i*40;
+      const speed = 10 + i*28;
+      const size = 1 + i*0.6;
+      for (let s=0;s<count;s++) {
+        const x = (s*97 % width);
+        const y = ((s*233 + (t/16)*speed) % (height+20)) - 20;
+        ctx.fillStyle = 'rgba(255,255,255,' + (0.15 + i*0.15) + ')';
+        ctx.fillRect(x, y, size, size);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Start loop
+  loop();
+  </script>
+</body>
+</html>
